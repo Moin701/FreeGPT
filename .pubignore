@@ -1,0 +1,27 @@
+# pub uses this instead of .gitignore when present. Keep the published tarball
+# lean and drop the internal dev doc.
+context.md
+
+# build / tooling output
+.dart_tool/
+build/
+**/.dart_tool/
+**/build/
+pubspec.lock
+**/pubspec.lock
+
+# IDE / local
+.idea/
+.vscode/
+*.iml
+.flutter-plugins-dependencies
+**/.flutter-plugins-dependencies
+.freebuff/
+.cloud-attachments/
+.device-state.png
+.device-picker.png
+
+# example app's generated platform files aren't needed in the package tarball
+example/.gradle/
+example/android/.gradle/
+example/ios/Pods/
