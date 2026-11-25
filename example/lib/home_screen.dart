@@ -3,34 +3,33 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
-import '../models/timetable_exception.dart';
-import '../services/timetable_ocr_service.dart';
+import 'package:free_gpt/free_gpt.dart';
 
-class TimetableUploadScreen extends StatefulWidget {
-  const TimetableUploadScreen({super.key, this.service});
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key, this.service});
 
   /// Injectable for tests or for sharing one service across screens.
-  final TimetableOcrService? service;
+  final FreeGpt? service;
 
   @override
-  State<TimetableUploadScreen> createState() => _TimetableUploadScreenState();
+  State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _TimetableUploadScreenState extends State<TimetableUploadScreen> {
+class _HomeScreenState extends State<HomeScreen> {
   final TextEditingController _promptController = TextEditingController();
-  late TimetableOcrService _service;
+  late FreeGpt _service;
   late bool _ownsService;
 
   bool _isProcessing = false;
   bool _isReady = false;
   String? _promptAnswer;
-  TimetableExtractionException? _error;
+  FreeGptException? _error;
 
   @override
   void initState() {
     super.initState();
     _ownsService = widget.service == null;
-    _service = widget.service ?? TimetableOcrService();
+    _service = widget.service ?? FreeGpt();
     _openChatGpt();
   }
 
@@ -47,14 +46,14 @@ class _TimetableUploadScreenState extends State<TimetableUploadScreen> {
       final status = await _service.getStarted();
       if (!mounted) return;
       setState(() => _isReady = status == 'online');
-    } on TimetableExtractionException catch (error) {
+    } on FreeGptException catch (error) {
       if (!mounted) return;
       setState(() => _error = error);
     } catch (error) {
       if (!mounted) return;
       setState(
-        () => _error = TimetableExtractionException(
-          TimetableErrorKind.webViewFailure,
+        () => _error = FreeGptException(
+          FreeGptErrorKind.webViewFailure,
           'The background WebView could not be started.',
           details: '$error',
           cause: error,
@@ -91,14 +90,14 @@ class _TimetableUploadScreenState extends State<TimetableUploadScreen> {
       );
       if (!mounted) return;
       setState(() => _promptAnswer = answer);
-    } on TimetableExtractionException catch (error) {
+    } on FreeGptException catch (error) {
       if (!mounted) return;
       setState(() => _error = error);
     } catch (error) {
       if (!mounted) return;
       setState(
-        () => _error = TimetableExtractionException(
-          TimetableErrorKind.unknown,
+        () => _error = FreeGptException(
+          FreeGptErrorKind.unknown,
           'Sending the prompt failed.',
           details: '$error',
           cause: error,
@@ -124,14 +123,14 @@ class _TimetableUploadScreenState extends State<TimetableUploadScreen> {
       if (!mounted) return;
       setState(() => _isReady = status == 'online');
       _showMessage('Session refreshed — fresh ChatGPT page ($status)');
-    } on TimetableExtractionException catch (error) {
+    } on FreeGptException catch (error) {
       if (!mounted) return;
       setState(() => _error = error);
     } catch (error) {
       if (!mounted) return;
       setState(
-        () => _error = TimetableExtractionException(
-          TimetableErrorKind.webViewFailure,
+        () => _error = FreeGptException(
+          FreeGptErrorKind.webViewFailure,
           'Could not refresh the session.',
           details: '$error',
           cause: error,
@@ -382,7 +381,7 @@ class _ProcessingCard extends StatelessWidget {
 class _ErrorCard extends StatelessWidget {
   const _ErrorCard({required this.error, this.onRetry});
 
-  final TimetableExtractionException error;
+  final FreeGptException error;
   final VoidCallback? onRetry;
 
   @override

@@ -8,7 +8,7 @@ import 'package:flutter/material.dart' show Color;
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
-import '../models/timetable_exception.dart';
+import 'free_gpt_exception.dart';
 
 /// Drives the public, logged-out `chatgpt.com` page inside a WebView that the
 /// screen keeps off-screen and non-interactive (see `TimetableUploadScreen`).
@@ -46,8 +46,8 @@ class ChatGptWebSession {
           },
           onWebResourceError: (error) {
             if (!(error.isForMainFrame ?? true)) return;
-            _navigationError = TimetableExtractionException(
-              TimetableErrorKind.webViewFailure,
+            _navigationError = FreeGptException(
+              FreeGptErrorKind.webViewFailure,
               'ChatGPT could not be loaded in the background WebView.',
               details: error.description,
             );
@@ -102,7 +102,7 @@ class ChatGptWebSession {
 
   final WebViewController _controller = WebViewController();
   Completer<void>? _pageLoad;
-  TimetableExtractionException? _navigationError;
+  FreeGptException? _navigationError;
   bool _loaded = false;
   bool _disposed = false;
 
@@ -155,8 +155,8 @@ class ChatGptWebSession {
   /// Loads the interface. Safe to call twice.
   Future<void> initialize() async {
     if (_disposed) {
-      throw const TimetableExtractionException(
-        TimetableErrorKind.webViewFailure,
+      throw const FreeGptException(
+        FreeGptErrorKind.webViewFailure,
         'The ChatGPT session was already closed.',
       );
     }
@@ -169,8 +169,8 @@ class ChatGptWebSession {
       await _controller.loadRequest(Uri.parse(chatGptUrl));
       await pageLoad.future.timeout(
         pageLoadTimeout,
-        onTimeout: () => throw TimetableExtractionException(
-          TimetableErrorKind.chatGptUnavailable,
+        onTimeout: () => throw FreeGptException(
+          FreeGptErrorKind.chatGptUnavailable,
           'ChatGPT did not finish loading in time.',
           details:
               'No usable page after ${pageLoadTimeout.inSeconds} seconds. '
@@ -180,11 +180,11 @@ class ChatGptWebSession {
       _loaded = true;
       // The bundle hydrates after `onPageFinished`; this is diagnostics only.
       unawaited(_logPageState('page loaded'));
-    } on TimetableExtractionException {
+    } on FreeGptException {
       rethrow;
     } catch (error) {
-      throw TimetableExtractionException(
-        TimetableErrorKind.webViewFailure,
+      throw FreeGptException(
+        FreeGptErrorKind.webViewFailure,
         'The background WebView could not open ChatGPT.',
         details: '$error',
         cause: error,
@@ -225,8 +225,8 @@ class ChatGptWebSession {
     String? imagePath,
   }) async {
     if (_disposed) {
-      throw const TimetableExtractionException(
-        TimetableErrorKind.webViewFailure,
+      throw const FreeGptException(
+        FreeGptErrorKind.webViewFailure,
         'The ChatGPT session is not running.',
       );
     }
@@ -250,8 +250,8 @@ class ChatGptWebSession {
 
     final typed = await _typePrompt(prompt);
     if (typed['ok'] != true) {
-      throw TimetableExtractionException(
-        TimetableErrorKind.chatGptUnavailable,
+      throw FreeGptException(
+        FreeGptErrorKind.chatGptUnavailable,
         'The ChatGPT message box could not be filled.',
         details: 'The page layout may have changed (${typed['reason']}).',
       );
@@ -259,8 +259,8 @@ class ChatGptWebSession {
 
     final sent = await _send();
     if (sent['sent'] != true) {
-      throw TimetableExtractionException(
-        TimetableErrorKind.chatGptUnavailable,
+      throw FreeGptException(
+        FreeGptErrorKind.chatGptUnavailable,
         'The message could not be sent to ChatGPT.',
         details: 'The send control was not found or stayed disabled.',
       );
@@ -286,8 +286,8 @@ class ChatGptWebSession {
     void Function(String partial)? onPartial,
   }) async {
     if (_disposed) {
-      throw const TimetableExtractionException(
-        TimetableErrorKind.webViewFailure,
+      throw const FreeGptException(
+        FreeGptErrorKind.webViewFailure,
         'The ChatGPT session is not running.',
       );
     }
@@ -324,8 +324,8 @@ class ChatGptWebSession {
       baselineCount = _asInt(probe['assistantCount']);
     }
 
-    throw const TimetableExtractionException(
-      TimetableErrorKind.generationTimeout,
+    throw const FreeGptException(
+      FreeGptErrorKind.generationTimeout,
       'ChatGPT did not return a matching answer in time.',
     );
   }
@@ -376,8 +376,8 @@ class ChatGptWebSession {
       if (probe['ch'] == true || probe['challenge'] == true) {
         settle?.cancel();
         if (!completer.isCompleted) {
-          completer.completeError(const TimetableExtractionException(
-            TimetableErrorKind.accessRestricted,
+          completer.completeError(const FreeGptException(
+            FreeGptErrorKind.accessRestricted,
             'ChatGPT served a human verification challenge.',
             details: 'This app does not try to solve or bypass it.',
           ));
@@ -993,8 +993,8 @@ class ChatGptWebSession {
       last = await _probe();
       if (last['hasComposer'] == true) return last;
       if (last['challenge'] == true) {
-        throw TimetableExtractionException(
-          TimetableErrorKind.accessRestricted,
+        throw FreeGptException(
+          FreeGptErrorKind.accessRestricted,
           'ChatGPT is asking for a human verification.',
           details:
               'A CAPTCHA / bot challenge was served to the background WebView. '
@@ -1002,8 +1002,8 @@ class ChatGptWebSession {
         );
       }
       if (last['loginWall'] == true) {
-        throw const TimetableExtractionException(
-          TimetableErrorKind.loginRequired,
+        throw const FreeGptException(
+          FreeGptErrorKind.loginRequired,
           'ChatGPT requires an account for this request.',
           details: 'The page showed a login form instead of the message box.',
         );
@@ -1023,8 +1023,8 @@ class ChatGptWebSession {
 
     final diagnostics = _describe(last);
     debugPrint('[timetable] composer missing: $diagnostics');
-    throw TimetableExtractionException(
-      TimetableErrorKind.chatGptUnavailable,
+    throw FreeGptException(
+      FreeGptErrorKind.chatGptUnavailable,
       'The ChatGPT message box did not appear.',
       details: diagnostics,
     );
@@ -1156,8 +1156,8 @@ class ChatGptWebSession {
     while (DateTime.now().isBefore(deadline)) {
       last = await _probe();
       if (last['uploadError'] == true) {
-        throw TimetableExtractionException(
-          TimetableErrorKind.imageUploadFailure,
+        throw FreeGptException(
+          FreeGptErrorKind.imageUploadFailure,
           'ChatGPT refused the upload of this image.',
           details:
               'The logged-out page reported that the image upload could not be '
@@ -1168,8 +1168,8 @@ class ChatGptWebSession {
       if (last['sendEnabled'] == true) return;
       await Future<void>.delayed(_pollInterval);
     }
-    throw TimetableExtractionException(
-      TimetableErrorKind.imageUploadFailure,
+    throw FreeGptException(
+      FreeGptErrorKind.imageUploadFailure,
       'ChatGPT did not accept the uploaded image.',
       details:
           'No attachment appeared after the file was offered. '
@@ -1263,8 +1263,8 @@ class ChatGptWebSession {
 
     debugPrint('[timetable] attach injected: ${found['hasInput']}/${found['clicked']} -> $attached');
     if (attached['ok'] != true) {
-      throw TimetableExtractionException(
-        TimetableErrorKind.imageUploadFailure,
+      throw FreeGptException(
+        FreeGptErrorKind.imageUploadFailure,
         'The timetable image could not be attached in ChatGPT.',
         details: attached['reason']?.toString(),
       );
@@ -1277,8 +1277,8 @@ class ChatGptWebSession {
     while (DateTime.now().isBefore(deadline)) {
       last = await _probe();
       if (last['uploadError'] == true) {
-        throw TimetableExtractionException(
-          TimetableErrorKind.imageUploadFailure,
+        throw FreeGptException(
+          FreeGptErrorKind.imageUploadFailure,
           'ChatGPT refused the upload of this image.',
           details:
               'The logged-out page reported that the image upload could not be '
@@ -1286,8 +1286,8 @@ class ChatGptWebSession {
         );
       }
       if (last['challenge'] == true) {
-        throw const TimetableExtractionException(
-          TimetableErrorKind.accessRestricted,
+        throw const FreeGptException(
+          FreeGptErrorKind.accessRestricted,
           'ChatGPT is asking for a human verification.',
           details: 'The upload triggered a CAPTCHA / bot challenge.',
         );
@@ -1295,8 +1295,8 @@ class ChatGptWebSession {
       if (last['hasComposer'] == true && last['sendEnabled'] == true) return;
       await Future<void>.delayed(_pollInterval);
     }
-    throw TimetableExtractionException(
-      TimetableErrorKind.imageUploadFailure,
+    throw FreeGptException(
+      FreeGptErrorKind.imageUploadFailure,
       'ChatGPT did not accept the uploaded image.',
       details:
           'The send button never became available after the upload. '
@@ -1438,8 +1438,8 @@ class ChatGptWebSession {
         );
       }
       if (probe['challenge'] == true) {
-        throw const TimetableExtractionException(
-          TimetableErrorKind.accessRestricted,
+        throw const FreeGptException(
+          FreeGptErrorKind.accessRestricted,
           'ChatGPT served a human verification challenge.',
           details: 'This app does not try to solve or bypass it.',
         );
@@ -1476,16 +1476,16 @@ class ChatGptWebSession {
     }
 
     if (previous.isNotEmpty) {
-      throw TimetableExtractionException(
-        TimetableErrorKind.generationTimeout,
+      throw FreeGptException(
+        FreeGptErrorKind.generationTimeout,
         'ChatGPT was still writing when the timeout expired.',
         details:
             'Received ${previous.length} characters but no complete JSON. '
             'Try again with a smaller image.',
       );
     }
-    throw TimetableExtractionException(
-      TimetableErrorKind.emptyResponse,
+    throw FreeGptException(
+      FreeGptErrorKind.emptyResponse,
       'ChatGPT did not produce an answer in time.',
       details:
           'No response within ${generationTimeout.inSeconds} seconds. '

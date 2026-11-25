@@ -1,92 +1,112 @@
-# Timetable Extractor
+# free_gpt
 
-Pick or photograph a timetable, press **Process Timetable**, and get validated
-timetable JSON back.
+Ask ChatGPT from Flutter with **no API key**.
 
-The extraction runs against the logged-out `chatgpt.com` web interface inside a
-WebView that is kept **off-screen and non-interactive**. No API key is used.
+`free_gpt` drives the **logged-out `chatgpt.com` web app** inside a hidden
+`WebView` and gives you a tiny four-method API. Answers come back as clean
+**Markdown** (headings, bullets, nested sub-bullets, tables, readable math),
+**streamed** token by token.
 
-## How the workflow runs
+> No OpenAI key, no login, no billing. It automates the public anonymous web
+> interface, so it is best for prototypes, tools and side projects — not for
+> high-volume or mission-critical use.
 
-1. `TimetableOcrService.initialize()` loads `https://chatgpt.com/` in the
-   off-screen WebView while the user picks an image.
-2. The page is inspected at runtime — no hard-coded DOM paths:
-   - composer: `[contenteditable="true"]`, falling back to `textarea`
-   - attachment input: `input[type="file"]`, or an attach button found by its
-     accessible label/text
-   - send control: `data-testid="send-button"` or an accessible "Send" label
-   - answer: `[data-message-author-role="assistant"]`, falling back to the last
-     `article`
-3. The image is placed into the page's own file input as a `File` built from the
-   bytes, then a `change` event is dispatched.
-4. The prompt is typed into the composer with `execCommand('insertText')`,
-   falling back to `innerText` + an `input` event.
-5. Send is clicked, or Enter is dispatched if the button stays disabled.
-6. The answer is polled every 800 ms; it is accepted once it stops changing
-   (`!streaming` plus two stable samples) and contains JSON.
-7. The JSON is parsed, validated entry by entry, and rendered with a copy button.
+## Features
 
-Login walls, CAPTCHA/bot challenges and page changes are reported as errors.
-Nothing tries to solve, spoof or bypass them.
+- **Four methods:** `getStarted`, `status`, `ask`, `refresh`.
+- **Streaming:** `ask(..., onPartial:)` delivers the answer as it is generated.
+- **Clean Markdown out:** structure is in the returned string, not just the UI.
+- **Auto-initialize:** `ask` warms the browser up for you on first use.
+- **Session reset:** `refresh` clears cookies/cache/storage for a fresh start.
 
-## Structure
+## Install
 
-```
-lib/
-  main.dart
-  features/timetable/
-    models/
-      timetable_model.dart             # validation, null-preserving model
-      timetable_exception.dart         # typed errors for the UI
-    prompts/
-      timetable_extraction_prompt.dart # extraction contract, kept separate
-    services/
-      chatgpt_web_session.dart         # WebView lifecycle + DOM automation
-      timetable_ocr_service.dart       # reusable image -> JSON orchestration
-    screens/timetable_upload_screen.dart
-    widgets/timetable_json_view.dart
+```yaml
+dependencies:
+  free_gpt: ^0.1.0
+  webview_flutter: ^4.14.1   # you host one hidden WebView (see below)
 ```
 
-Service API:
+## Requirement: host one hidden WebView
+
+The page's JavaScript only runs while its `WebView` is in the widget tree, so
+you place **one invisible** `WebViewWidget` off-screen, once. Everything else is
+plain function calls.
 
 ```dart
-final service = TimetableOcrService();
-await service.initialize();
-final Map<String, dynamic> json =
-    await service.extractTimetableFromImage(File(path));
-service.dispose();
+import 'package:flutter/material.dart';
+import 'package:free_gpt/free_gpt.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+
+final gpt = FreeGpt();
+
+class HomePage extends StatelessWidget {
+  const HomePage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        YourAppUi(),
+        // The hidden browser — off-screen but still laid out, so JS runs.
+        Positioned(
+          left: -2000,
+          top: 0,
+          width: 1280,
+          height: 900,
+          child: WebViewWidget(controller: gpt.controller),
+        ),
+      ],
+    );
+  }
+}
 ```
 
-The service serializes requests (a second call while one is running throws
-`requestInProgress`), caps images at 12 MB, bounds page load (60 s) and
-generation (180 s), and never returns a partially parsed timetable.
+## Use
 
-## Error kinds
+```dart
+// 1) Warm up (optional — ask() does this for you). Returns 'online'/'offline'.
+final status = await gpt.getStarted();
 
-`imageReadFailure`, `imageTooLarge`, `imageUploadFailure`, `webViewFailure`,
-`chatGptUnavailable`, `loginRequired`, `accessRestricted`,
-`generationTimeout`, `emptyResponse`, `invalidJson`, `emptyTimetable`,
-`requestInProgress`, `unknown`.
+// 2) Check it's still reachable, any time later.
+final live = await gpt.status();          // 'online' | 'offline'
 
-## Run
+// 3) Ask. Auto-initializes if you skipped getStarted().
+final answer = await gpt.ask(
+  'Explain how a CPU cache works, with a comparison table.',
+  onPartial: (soFar) {
+    // Streamed, already-formatted Markdown. Update your UI here.
+    setState(() => _answer = soFar);
+  },
+);
 
-```sh
-flutter run -d <device-id>
+// 4) Reset to a brand-new anonymous session.
+await gpt.refresh();
+
+// When finished:
+gpt.dispose();
 ```
 
-Build:
+`ask` returns (and `onPartial` streams) **Markdown**. Render it with any
+Markdown widget — e.g. [`flutter_markdown`](https://pub.dev/packages/flutter_markdown),
+as the `example/` app does.
 
-```sh
-flutter build apk --debug
-```
+## Notes & limits
 
-## Known constraints of the ChatGPT web route
+- **Readable math.** Equations come back as readable Unicode symbols (e.g.
+  `iℏ ∂t∂Ψ = ĤΨ`). Complex stacked fractions/matrices are flattened.
+- **Anonymous limits.** The logged-out app is rate-limited and may occasionally
+  present a bot-check; the call then throws `FreeGptException`
+  (`accessRestricted`). This package never tries to solve or bypass it.
+- **Long conversations slow down.** The page keeps every turn, so requests get
+  slower over time — call `refresh()` to reset.
+- **Platforms.** Developed and tested on Android. It relies on `webview_flutter`,
+  so other platforms depend on that plugin's support.
 
-OpenAI documents that signed-out mobile web can attach a photo, but anonymous
-sessions are rate limited, can be asked to log in after a message or two, and
-`chatgpt.com` runs Cloudflare bot management plus a per-message sentinel token.
-An unattended WebView may therefore receive a verification challenge. When that
-happens the app shows `accessRestricted` / `loginRequired` and stops; it does
-not attempt to defeat the check. If the site changes its DOM, the runtime
-inspection falls back between the selectors above rather than assuming a fixed
-layout.
+## Example
+
+A full demo app (prompt box, streaming answer, refresh) lives in [`example/`](example/).
+
+## License
+
+Apache-2.0.

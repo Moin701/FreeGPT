@@ -1,24 +1,24 @@
 import 'package:flutter/material.dart';
 
-import 'features/timetable/screens/timetable_upload_screen.dart';
+import 'home_screen.dart';
 
 void main() {
-  runApp(const TimetableExtractorApp());
+  runApp(const FreeGptExampleApp());
 }
 
-class TimetableExtractorApp extends StatelessWidget {
-  const TimetableExtractorApp({super.key});
+class FreeGptExampleApp extends StatelessWidget {
+  const FreeGptExampleApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Timetable Extractor',
+      title: 'FreeGPT',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2F5D62)),
       ),
-      home: const TimetableUploadScreen(),
+      home: const HomeScreen(),
     );
   }
 }

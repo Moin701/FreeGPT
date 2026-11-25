@@ -1,18 +1,20 @@
-name: timetable_extractor
-description: "A new Flutter project."
-publish_to: 'none'
-version: 0.1.0+1
+name: free_gpt
+description: >-
+  Ask ChatGPT from Flutter with no API key. Drives the logged-out chatgpt.com
+  web app in a hidden WebView and streams clean Markdown answers.
+version: 0.1.0
+repository: https://github.com/Moin701/FreeGPT
+issue_tracker: https://github.com/Moin701/FreeGPT/issues
 
 environment:
   sdk: ^3.12.2
+  flutter: ">=3.10.0"
 
 dependencies:
   flutter:
     sdk: flutter
-  image_picker: ^1.1.2
   webview_flutter: ^4.14.1
   webview_flutter_android: ^4.14.1
-  flutter_markdown: ^0.7.4
 
 dev_dependencies:
   flutter_test:
@@ -20,4 +22,3 @@ dev_dependencies:
   flutter_lints: ^6.0.0
 
 flutter:
-  uses-material-design: true

@@ -50,3 +50,8 @@ app.*.map.json
 .device-state.png
 .device-picker.png
 android/build/
+
+# Package: lockfile is not committed; ignore nested build/tooling dirs
+pubspec.lock
+build/
+example/.flutter-plugins-dependencies
