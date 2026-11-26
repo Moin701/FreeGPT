@@ -2,6 +2,9 @@
 # lean and drop the internal dev doc.
 context.md
 
+# backend infra for the anonymous usage counter — not part of the package
+usage_worker/
+
 # build / tooling output
 .dart_tool/
 build/

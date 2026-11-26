@@ -76,6 +76,11 @@ class FreeGpt {
     return _session.askText(prompt, onPartial: onPartial);
   }
 
+  /// Stops the answer that is currently being generated. Returns the partial
+  /// Markdown received so far (empty string if nothing had arrived yet).
+  /// Safe to call any time — if nothing is streaming it simply returns `''`.
+  Future<String> stop() => _session.stop();
+
   /// Refreshes everything: clears cookies, cache and storage, then reloads a
   /// brand-new anonymous ChatGPT page. Use it to reset a long conversation
   /// (which keeps growing the page and slowly slows requests down).

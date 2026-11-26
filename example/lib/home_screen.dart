@@ -108,6 +108,17 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Stops the in-flight answer and keeps whatever partial text arrived.
+  Future<void> _stopGeneration() async {
+    final partial = await _service.stop();
+    if (!mounted) return;
+    setState(() {
+      _isProcessing = false;
+      if (partial.isNotEmpty) _promptAnswer = partial;
+    });
+    _showMessage('Generation stopped');
+  }
+
   /// Clears cookies/cache/storage and reloads a brand-new anonymous page.
   Future<void> _refresh() async {
     if (_isProcessing) return;
@@ -261,19 +272,38 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed: (_isReady && !_isProcessing) ? _sendPrompt : null,
-              style: FilledButton.styleFrom(
-                minimumSize: const Size.fromHeight(48),
-              ),
-              icon: _isProcessing
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.send_outlined),
-              label: Text(_isProcessing ? 'Sending…' : 'Send prompt to ChatGPT'),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: (_isReady && !_isProcessing) ? _sendPrompt : null,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                    ),
+                    icon: _isProcessing
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.send_outlined),
+                    label: Text(_isProcessing ? 'Sending…' : 'Send prompt to ChatGPT'),
+                  ),
+                ),
+                if (_isProcessing) ...[
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    onPressed: _stopGeneration,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                      backgroundColor: Theme.of(context).colorScheme.error,
+                      foregroundColor: Theme.of(context).colorScheme.onError,
+                    ),
+                    icon: const Icon(Icons.stop, size: 20),
+                    label: const Text('Stop'),
+                  ),
+                ],
+              ],
             ),
           ],
         ),

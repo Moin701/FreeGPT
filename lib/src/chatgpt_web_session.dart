@@ -9,6 +9,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import 'free_gpt_exception.dart';
+import 'usage_ping.dart';
 
 /// Drives the public, logged-out `chatgpt.com` page inside a WebView that the
 /// screen keeps off-screen and non-interactive (see `TimetableUploadScreen`).
@@ -68,6 +69,14 @@ class ChatGptWebSession {
   /// an answer is streaming).
   void Function(Map<String, dynamic> probe)? _streamHandler;
 
+  /// Active stream state, so [stop] can resolve the in-flight answer.
+  Completer<String?>? _activeCompleter;
+  String _lastEmitted = '';
+
+  /// Set by [stop] to end the whole ask (not just the current attempt), even
+  /// when it lands in the gap between a reask where no stream is active.
+  bool _stopRequested = false;
+
   void _onStreamMessage(JavaScriptMessage message) {
     final handler = _streamHandler;
     if (handler == null) return;
@@ -80,6 +89,11 @@ class ChatGptWebSession {
   final Duration generationTimeout;
 
   static const Duration _pollInterval = Duration(milliseconds: 450);
+
+  /// Minimum gap between streamed `onPartial` callbacks, so a very long answer
+  /// doesn't rebuild the consumer's UI on every token (O(n²) work → dropped
+  /// frames). The final answer is always flushed regardless.
+  static const int _emitThrottleMs = 120;
 
   static final Random _rng = Random();
 
@@ -167,16 +181,7 @@ class ChatGptWebSession {
 
     try {
       await _controller.loadRequest(Uri.parse(chatGptUrl));
-      await pageLoad.future.timeout(
-        pageLoadTimeout,
-        onTimeout: () => throw FreeGptException(
-          FreeGptErrorKind.chatGptUnavailable,
-          'ChatGPT did not finish loading in time.',
-          details:
-              'No usable page after ${pageLoadTimeout.inSeconds} seconds. '
-              'Check the connection and try again.',
-        ),
-      );
+      await _awaitPageReady(pageLoad);
       _loaded = true;
       // The bundle hydrates after `onPageFinished`; this is diagnostics only.
       unawaited(_logPageState('page loaded'));
@@ -190,6 +195,35 @@ class ChatGptWebSession {
         cause: error,
       );
     }
+  }
+
+  /// Waits until the page is actually usable. Prefers the `onPageFinished`
+  /// navigation callback, but also polls `document.readyState`/hostname so a
+  /// reload after `clearCache` (which often never fires `onPageFinished`) still
+  /// resolves instead of timing out.
+  Future<void> _awaitPageReady(Completer<void> pageLoad) async {
+    // A nav error completes the completer with an error; make sure that never
+    // surfaces as an unhandled async error while we poll instead of awaiting it.
+    unawaited(pageLoad.future.catchError((_) {}));
+    final deadline = DateTime.now().add(pageLoadTimeout);
+    while (DateTime.now().isBefore(deadline)) {
+      if (_navigationError != null) throw _navigationError!;
+      if (pageLoad.isCompleted) return; // onPageFinished fired cleanly
+      final r = await _eval(r'''JSON.stringify({
+        ready: document.readyState === 'complete',
+        host: (location.hostname || '').indexOf('chatgpt') >= 0
+      })''');
+      if (r['ready'] == true && r['host'] == true) return;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    if (_navigationError != null) throw _navigationError!;
+    throw FreeGptException(
+      FreeGptErrorKind.chatGptUnavailable,
+      'ChatGPT did not finish loading in time.',
+      details:
+          'No usable page after ${pageLoadTimeout.inSeconds} seconds. '
+          'Check the connection and try again.',
+    );
   }
 
   /// Full reset: clears cookies, cache and local storage, then reloads the
@@ -293,11 +327,14 @@ class ChatGptWebSession {
     }
     if (_navigationError != null) throw _navigationError!;
 
+    _stopRequested = false;
     await _dismissNotices();
     final before = await _waitForComposer();
     var baselineCount = _asInt(before['assistantCount']);
+    var pinged = false;
 
     for (var attempt = 0; attempt < 3; attempt++) {
+      if (_stopRequested) return _lastEmitted;
       final id = _makeId();
       debugPrint('[timetable] ask#${attempt + 1} submit id=$id');
       final tagged =
@@ -312,12 +349,21 @@ class ChatGptWebSession {
         continue;
       }
 
+      // Anonymous, fire-and-forget usage ping: bumps a global counter once the
+      // question has actually been sent. Only on the first successful submit so
+      // reasks don't double-count. Never awaited — cannot affect the answer.
+      if (!pinged) {
+        pinged = true;
+        UsagePing.fire();
+      }
+
       final result = await _streamAnswer(
         id: id,
         onPartial: onPartial,
         acceptWithoutId: attempt >= 2,
       );
       if (result != null) return result;
+      if (_stopRequested) return _lastEmitted;
 
       debugPrint('[timetable] answer code mismatch; re-asking (attempt ${attempt + 1})');
       final probe = await _probe();
@@ -344,16 +390,21 @@ class ChatGptWebSession {
   }) async {
     final leadJunk = RegExp(r'^\s+');
     final completer = Completer<String?>();
+    _activeCompleter = completer;
+    _lastEmitted = '';
     final started = DateTime.now();
     int? firstTokenMs;
     var pushes = 0;
     var emitted = '';
     var lastReal = '';
+    var lastEmit = DateTime.fromMillisecondsSinceEpoch(0);
     Timer? settle;
+    Timer? idle;
 
     void finish(String? result) {
       if (completer.isCompleted) return;
       settle?.cancel();
+      idle?.cancel();
       completer.complete(result);
     }
 
@@ -368,6 +419,21 @@ class ChatGptWebSession {
         onPartial?.call(polished);
       }
       finish(polished.isEmpty ? null : polished);
+    }
+
+    // Inactivity watchdog: give up only after the stream has gone silent for
+    // the whole timeout, and reset it on every new token. So an answer of ANY
+    // length keeps going as long as tokens keep arriving — the timeout can
+    // never cut off a legitimately long reply mid-stream.
+    void bumpIdle() {
+      idle?.cancel();
+      idle = Timer(generationTimeout, () {
+        if (lastReal.isNotEmpty) {
+          finalize(lastReal);
+        } else {
+          finish(null);
+        }
+      });
     }
 
     void process(Map<String, dynamic> probe) {
@@ -390,13 +456,22 @@ class ChatGptWebSession {
 
       if (matched && raw.isNotEmpty) {
         final real = _cleanChrome(raw);
-        if (real.isNotEmpty) {
+        if (real.isNotEmpty && real != lastReal) {
           firstTokenMs ??= DateTime.now().difference(started).inMilliseconds;
-          if (real != emitted) {
+          lastReal = real;
+          _lastEmitted = real;
+          bumpIdle();
+          // Coalesce UI updates: push to onPartial at most ~8×/sec during the
+          // stream (the final frame is always flushed by finalize). Without
+          // this, a very long answer rebuilds the whole widget on every token —
+          // O(n²) work that drops frames. _lastEmitted still tracks every token
+          // so stop() keeps the latest partial.
+          final now = DateTime.now();
+          if (now.difference(lastEmit).inMilliseconds >= _emitThrottleMs) {
+            lastEmit = now;
             emitted = real;
             onPartial?.call(real);
           }
-          lastReal = real;
         }
         // Once it has stopped streaming and stayed quiet briefly, finalize.
         settle?.cancel();
@@ -424,9 +499,8 @@ class ChatGptWebSession {
       } catch (_) {}
     };
 
-    final overall = Timer(generationTimeout, () {
-      finish(acceptWithoutId && lastReal.isNotEmpty ? lastReal : null);
-    });
+    // Arm the inactivity watchdog; every token resets it (see bumpIdle).
+    bumpIdle();
 
     // Slow fallback poll in case a mutation push is missed (also clears popups).
     final poll = Timer.periodic(const Duration(milliseconds: 1200), (_) async {
@@ -449,10 +523,11 @@ class ChatGptWebSession {
       );
       return result;
     } finally {
-      overall.cancel();
+      idle?.cancel();
       poll.cancel();
       settle?.cancel();
       _streamHandler = null;
+      _activeCompleter = null;
       await _stopStreamObserver();
     }
   }
@@ -507,6 +582,39 @@ class ChatGptWebSession {
       debugPrint('[timetable] submit $attempt not confirmed; retrying');
     }
     return false;
+  }
+
+  /// Stops the current generation mid-stream. Returns the partial answer
+  /// received so far, or the empty string if nothing had arrived yet.
+  /// Safe to call when nothing is streaming (returns empty string).
+  Future<String> stop() async {
+    // Flag first so it ends the whole ask, even if clicked in the gap between a
+    // reask where no stream is currently active.
+    _stopRequested = true;
+
+    // Click ChatGPT's own stop button so the server stops generating.
+    await _eval(r'''
+(function () {
+  try {
+    var b = document.querySelector('[data-testid="stop-button"]');
+    if (!b) {
+      var all = Array.from(document.querySelectorAll('button'));
+      b = all.find(function (el) {
+        return /^stop\b/i.test((el.getAttribute('aria-label') || '').trim());
+      });
+    }
+    if (b) b.click();
+    return JSON.stringify({clicked: !!b});
+  } catch (e) { return JSON.stringify({clicked: false}); }
+})()
+''');
+
+    final partial = _lastEmitted;
+    final completer = _activeCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(partial.isEmpty ? null : partial);
+    }
+    return partial;
   }
 
   Future<void> dispose() async {
@@ -670,6 +778,19 @@ class ChatGptWebSession {
         var rt = (roots[r].textContent || '').indexOf(id);
         if (rt >= 0 && rt <= 16) { window.__ttBubbleEl = roots[r]; return roots[r]; }
       }
+      // The model sometimes doesn't echo the code. While a NEW assistant turn
+      // is actively streaming, its (newest) markdown container IS the current
+      // answer — so read it instead of throwing the whole reply away and
+      // re-asking (the costly "code mismatch" loop). Guarded by __ttBaseRoots
+      // (the count captured before this question) so a previous turn's answer
+      // is never mistaken for this one.
+      if (roots.length && streaming() &&
+          roots.length > (window.__ttBaseRoots || 0)) {
+        var live = roots[roots.length - 1];
+        if ((live.textContent || '').trim().length > 0) {
+          window.__ttBubbleEl = live; return live;
+        }
+      }
       // Fallback only if the attribute is missing: the WIDEST element that
       // begins with the code — i.e. the full-answer wrapper. (Its parent holds
       // earlier turns too, so the parent's text won't start with this code.)
@@ -687,6 +808,23 @@ class ChatGptWebSession {
       return best;
     };
 
+    // The current answer, found STRUCTURALLY: the newest assistant node that
+    // was NOT already on the page when this question was submitted (those were
+    // tagged data-tt-seen). This needs neither the echoed code nor a match
+    // against the rendered prompt text, so it streams from the first token and
+    // can't surface a previous turn's reply.
+    var __ttSelectors = ['[data-message-author-role="assistant"]',
+      '[data-assistant-markdown-root]', 'div.markdown', '.agent-turn'];
+    function freshAnswerNode() {
+      for (var si = 0; si < __ttSelectors.length; si++) {
+        var nodes = document.querySelectorAll(__ttSelectors[si]);
+        for (var i = nodes.length - 1; i >= 0; i--) {
+          if (!nodes[i].hasAttribute('data-tt-seen')) return nodes[i];
+        }
+      }
+      return null;
+    }
+
     function stripCode(s, id) {
       var k = s.indexOf(id);
       if (k >= 0) s = s.slice(k + id.length);
@@ -700,12 +838,51 @@ class ChatGptWebSession {
     // (headings, bullets, tables). The walker (bubbleMd/mdBlock below, hoisted)
     // uses textContent only — no innerText — so it is cheap enough to run on
     // every token without lagging.
+    // CSS-independent fallback for the logged-out "lightweight" app, which
+    // often renders NO [data-assistant-markdown-root] and whose classes are
+    // obfuscated. Read main's rendered text and keep only what comes AFTER the
+    // user's prompt (located via window.__ttPrompt), then strip a leading
+    // echoed code. This is the same strategy the Dart-side probe uses, so the
+    // answer streams smoothly even when the model never echoes the code —
+    // instead of stalling until a reask. Plain text (no rich Markdown) is the
+    // deliberate trade-off on this layout.
+    function plainAnswer(id) {
+      try {
+        var main = document.querySelector('main') || document.body;
+        var mt = (main.innerText || '').replace(/ /g, ' ')
+          .replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim();
+        mt = mt.replace(/ChatGPT (is AI and )?can make mistakes\.?[\s\S]*$/i, '').trim();
+        var pc = (window.__ttPrompt || '').replace(/\s+/g, '');
+        if (pc) {
+          var compact = '', map = [];
+          for (var i = 0; i < mt.length; i++) {
+            var c = mt[i];
+            if (!/\s/.test(c)) { compact += c; map.push(i); }
+          }
+          var at = compact.lastIndexOf(pc), keyLen = pc.length;
+          if (at < 0 && pc.length > 120) {
+            var tail = pc.slice(-120); at = compact.lastIndexOf(tail); keyLen = tail.length;
+          }
+          // Prompt not on the page yet → the new answer hasn't arrived; return
+          // nothing rather than the previous turn's text.
+          if (at < 0) return '';
+          mt = mt.slice(map[at + keyLen - 1] + 1).trim();
+        }
+        if (id) {
+          var k = mt.indexOf(id);
+          if (k >= 0 && k <= 16) mt = mt.slice(k + id.length).replace(/^[\s:：>–—.]+/, '');
+        }
+        return mt.trim();
+      } catch (e) { return ''; }
+    }
+
     window.__ttStream = function (id) {
       try {
-        var b = window.__ttBubble(id);
-        var a = b ? bubbleMd(b, id) : '';
+        var node = freshAnswerNode() || window.__ttBubble(id);
+        var a = node ? bubbleMd(node, id) : '';
+        if (!a) a = plainAnswer(id);
         var ch = /just a moment|verify you are human/i.test(document.title || '');
-        return JSON.stringify({ a: a, s: streaming(), m: !!b, ch: ch });
+        return JSON.stringify({ a: a, s: streaming(), m: a.length > 0, ch: ch });
       } catch (e) { return JSON.stringify({ a: '', s: false, m: false }); }
     };
 
@@ -845,8 +1022,10 @@ class ChatGptWebSession {
     }
     window.__ttFinal = function (id) {
       try {
-        var b = window.__ttBubble(id);
-        return JSON.stringify({ a: b ? bubbleMd(b, id) : '' });
+        var node = freshAnswerNode() || window.__ttBubble(id);
+        var a = node ? bubbleMd(node, id) : '';
+        if (!a) a = plainAnswer(id);
+        return JSON.stringify({ a: a });
       } catch (e) { return JSON.stringify({ a: '' }); }
     };
 
@@ -857,7 +1036,10 @@ class ChatGptWebSession {
     }
     var obs = new MutationObserver(function () {
       if (timer) return;
-      timer = setTimeout(function () { timer = null; push(); }, 50);
+      // ~100ms: re-walking a long answer's DOM to Markdown on every mutation is
+      // O(n) work, and the Dart side coalesces emits to ~120ms anyway, so a
+      // tighter interval just burns WebView CPU on a long answer for no gain.
+      timer = setTimeout(function () { timer = null; push(); }, 100);
     });
     obs.observe(scope, { subtree: true, childList: true, characterData: true });
     window.__ttObserver = obs;
@@ -914,12 +1096,33 @@ class ChatGptWebSession {
     );
   }
 
+  /// Assistant-message selectors, tried in order of reliability. User messages
+  /// never match these, so the newest matching node is always an assistant
+  /// reply. Shared by [_setPromptContext] (marks existing ones) and the stream
+  /// observer (reads the newest unmarked one).
+  static const List<String> _assistantSelectors = [
+    '[data-message-author-role="assistant"]',
+    '[data-assistant-markdown-root]',
+    'div.markdown',
+    '.agent-turn',
+  ];
+
   /// Stores the tagged prompt (to strip from the answer) and the unique [id]
-  /// (to detect that THIS question has rendered) in the page.
+  /// (to detect that THIS question has rendered) in the page, and tags every
+  /// assistant node that already exists with `data-tt-seen`. The answer to THIS
+  /// question is then the newest assistant node WITHOUT that tag — found
+  /// structurally, so it streams even if the model never echoes the code and no
+  /// previous turn's reply is ever mistaken for the current one.
   Future<void> _setPromptContext(String prompt, String id) async {
     await _eval(
-      '(function(){ try { window.__ttPrompt = ${jsonEncode(prompt)}; '
-      'window.__ttId = ${jsonEncode(id)}; } catch(e){} return "{}"; })()',
+      '(function(){ try {'
+      ' window.__ttPrompt = ${jsonEncode(prompt)};'
+      ' window.__ttId = ${jsonEncode(id)};'
+      ' var sels = ${jsonEncode(_assistantSelectors)};'
+      ' sels.forEach(function(s){ try {'
+      ' document.querySelectorAll(s).forEach(function(n){'
+      ' n.setAttribute("data-tt-seen","1"); }); } catch(e){} });'
+      ' } catch(e){} return "{}"; })()',
     );
   }
 

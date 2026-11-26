@@ -1,0 +1,9 @@
+name = "freegpt-usage"
+main = "src/index.js"
+compatibility_date = "2026-11-26"
+
+# Fill database_id after `wrangler d1 create freegpt_usage` (it prints the id).
+[[d1_databases]]
+binding = "freegpt_usage"
+database_name = "freegpt_usage"
+database_id = "95093144-4d3f-434d-8b90-3a65a9fa9ed4"
