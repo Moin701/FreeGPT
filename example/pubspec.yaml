@@ -13,9 +13,12 @@ dependencies:
     path: ../
   webview_flutter: ^4.14.1
   flutter_markdown: ^0.7.4
+  file_picker: ^13.4.1
 
 dev_dependencies:
   flutter_test:
+    sdk: flutter
+  integration_test:
     sdk: flutter
   flutter_lints: ^6.0.0
 

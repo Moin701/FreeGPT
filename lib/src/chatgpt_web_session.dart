@@ -1,12 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
-import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/material.dart' show Color;
 import 'package:webview_flutter/webview_flutter.dart';
-import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import 'free_gpt_exception.dart';
 import 'usage_ping.dart';
@@ -61,8 +58,6 @@ class ChatGptWebSession {
       // Page pushes streamed answer updates here via a MutationObserver, so we
       // don't have to poll on a fixed interval.
       ..addJavaScriptChannel('TTStream', onMessageReceived: _onStreamMessage);
-
-    _configureFileChooser();
   }
 
   /// Current receiver for MutationObserver pushes from the page (set only while
@@ -120,10 +115,9 @@ class ChatGptWebSession {
   bool _loaded = false;
   bool _disposed = false;
 
-  /// Path handed to the page through the platform file chooser, and whether
-  /// that chooser was actually requested during the current attach step.
-  String? _uploadPath;
-  bool _chooserOpened = false;
+  /// True while an [askText] call is in flight on this session, so a second,
+  /// concurrent call fails fast instead of racing the first for the composer.
+  bool _busy = false;
 
   /// The controller the screen must attach to a `WebViewWidget` (off-screen).
   WebViewController get controller => _controller;
@@ -151,21 +145,6 @@ class ChatGptWebSession {
     }
   }
 
-  /// Serves [path] whenever the page opens a file picker. The browser then
-  /// builds the `File` itself, so the upload runs through ChatGPT's real
-  /// (trusted) change handler instead of a synthetic event.
-  void _configureFileChooser() {
-    final platform = _controller.platform;
-    if (platform is! AndroidWebViewController) return;
-    platform.setOnShowFileSelector((params) async {
-      final path = _uploadPath;
-      if (path == null || path.isEmpty) return const <String>[];
-      _chooserOpened = true;
-      debugPrint('[timetable] file chooser requested; serving $path');
-      return <String>[path];
-    });
-  }
-
   /// Loads the interface. Safe to call twice.
   Future<void> initialize() async {
     if (_disposed) {
@@ -183,8 +162,6 @@ class ChatGptWebSession {
       await _controller.loadRequest(Uri.parse(chatGptUrl));
       await _awaitPageReady(pageLoad);
       _loaded = true;
-      // The bundle hydrates after `onPageFinished`; this is diagnostics only.
-      unawaited(_logPageState('page loaded'));
     } on FreeGptException {
       rethrow;
     } catch (error) {
@@ -251,62 +228,6 @@ class ChatGptWebSession {
     await initialize();
   }
 
-  /// Uploads [imageBytes], submits [prompt] and returns ChatGPT's answer text.
-  Future<String> askWithImage({
-    required String prompt,
-    required Uint8List imageBytes,
-    required String mimeType,
-    String? imagePath,
-  }) async {
-    if (_disposed) {
-      throw const FreeGptException(
-        FreeGptErrorKind.webViewFailure,
-        'The ChatGPT session is not running.',
-      );
-    }
-    if (_navigationError != null) {
-      throw _navigationError!;
-    }
-
-    await _dismissNotices();
-    final before = await _waitForComposer();
-    debugPrint(
-      '[timetable] composer ready: ${before['composerTag']} '
-      'dialog=${before['dialogCount']} url=${before['url']}',
-    );
-
-    await _attachImage(
-      imagePath: imagePath,
-      base64Image: base64Encode(imageBytes),
-      mimeType: mimeType,
-    );
-    await _waitForSendEnabled();
-
-    final typed = await _typePrompt(prompt);
-    if (typed['ok'] != true) {
-      throw FreeGptException(
-        FreeGptErrorKind.chatGptUnavailable,
-        'The ChatGPT message box could not be filled.',
-        details: 'The page layout may have changed (${typed['reason']}).',
-      );
-    }
-
-    final sent = await _send();
-    if (sent['sent'] != true) {
-      throw FreeGptException(
-        FreeGptErrorKind.chatGptUnavailable,
-        'The message could not be sent to ChatGPT.',
-        details: 'The send control was not found or stayed disabled.',
-      );
-    }
-
-    await _setPromptContext(prompt, '');
-    return _waitForAnswer(
-      baselineCount: _asInt(before['assistantCount']),
-      baselineAnswer: _asString(before['answer']),
-    );
-  }
-
   /// Sends [prompt] and returns ChatGPT's answer. If [onPartial] is given it is
   /// called with the cleaned answer as it streams in.
   ///
@@ -326,54 +247,75 @@ class ChatGptWebSession {
       );
     }
     if (_navigationError != null) throw _navigationError!;
-
-    _stopRequested = false;
-    await _dismissNotices();
-    final before = await _waitForComposer();
-    var baselineCount = _asInt(before['assistantCount']);
-    var pinged = false;
-
-    for (var attempt = 0; attempt < 3; attempt++) {
-      if (_stopRequested) return _lastEmitted;
-      final id = _makeId();
-      debugPrint('[timetable] ask#${attempt + 1} submit id=$id');
-      final tagged =
-          '$prompt\n\n[System: Begin your reply with the exact code $id '
-          'followed by a space, then answer normally. Never mention this code '
-          'again.]';
-      await _setPromptContext(tagged, id);
-
-      final submitted = await _submitPrompt(tagged, baselineCount: baselineCount);
-      if (!submitted) {
-        debugPrint('[timetable] submit failed; re-asking (attempt ${attempt + 1})');
-        continue;
-      }
-
-      // Anonymous, fire-and-forget usage ping: bumps a global counter once the
-      // question has actually been sent. Only on the first successful submit so
-      // reasks don't double-count. Never awaited — cannot affect the answer.
-      if (!pinged) {
-        pinged = true;
-        UsagePing.fire();
-      }
-
-      final result = await _streamAnswer(
-        id: id,
-        onPartial: onPartial,
-        acceptWithoutId: attempt >= 2,
+    if (_busy) {
+      throw const FreeGptException(
+        FreeGptErrorKind.requestInProgress,
+        'Another ChatGPT request is already running on this session.',
+        details: 'Wait for it to finish (or call stop()) before asking again.',
       );
-      if (result != null) return result;
-      if (_stopRequested) return _lastEmitted;
-
-      debugPrint('[timetable] answer code mismatch; re-asking (attempt ${attempt + 1})');
-      final probe = await _probe();
-      baselineCount = _asInt(probe['assistantCount']);
     }
 
-    throw const FreeGptException(
-      FreeGptErrorKind.generationTimeout,
-      'ChatGPT did not return a matching answer in time.',
-    );
+    _busy = true;
+    try {
+      _stopRequested = false;
+      await _dismissNotices();
+      final before = await _waitForComposer();
+      var baselineCount = _asInt(before['assistantCount']);
+      var pinged = false;
+
+      for (var attempt = 0; attempt < 3; attempt++) {
+        if (_disposed || _stopRequested) return _lastEmitted;
+        final id = _makeId();
+        final tagged =
+            '$prompt\n\n[System: Begin your reply with the exact code $id '
+            'followed by a space, then answer normally. Never mention this code '
+            'again.]';
+        await _setPromptContext(tagged, id);
+
+        final submitted = await _submitPrompt(tagged, baselineCount: baselineCount);
+        if (!submitted) {
+          if (_disposed || _stopRequested) return _lastEmitted;
+          // Don't silently retry the whole ask 2 more times on this: a submit
+          // that never confirms almost always means the page stopped
+          // responding to input (e.g. the host app was backgrounded while
+          // retyping), not a transient hiccup — _submitPrompt already retried
+          // internally. Fail fast with an honest reason instead of thrashing
+          // for minutes and surfacing a misleading generationTimeout.
+          throw const FreeGptException(
+            FreeGptErrorKind.chatGptUnavailable,
+            'The message could not be confirmed as sent to ChatGPT.',
+            details: 'The page stopped responding to typing/sending — this '
+                'can happen if the app was backgrounded mid-request.',
+          );
+        }
+
+        // Anonymous, fire-and-forget usage ping: bumps a global counter once the
+        // question has actually been sent. Only on the first successful submit so
+        // reasks don't double-count. Never awaited — cannot affect the answer.
+        if (!pinged) {
+          pinged = true;
+          UsagePing.fire();
+        }
+
+        final result = await _streamAnswer(
+          id: id,
+          onPartial: onPartial,
+          acceptWithoutId: attempt >= 2,
+        );
+        if (result != null) return result;
+        if (_disposed || _stopRequested) return _lastEmitted;
+
+        final probe = await _probe();
+        baselineCount = _asInt(probe['assistantCount']);
+      }
+
+      throw const FreeGptException(
+        FreeGptErrorKind.generationTimeout,
+        'ChatGPT did not return a matching answer in time.',
+      );
+    } finally {
+      _busy = false;
+    }
   }
 
   /// Reads the streaming answer. The page pushes DOM snapshots over the
@@ -392,9 +334,6 @@ class ChatGptWebSession {
     final completer = Completer<String?>();
     _activeCompleter = completer;
     _lastEmitted = '';
-    final started = DateTime.now();
-    int? firstTokenMs;
-    var pushes = 0;
     var emitted = '';
     var lastReal = '';
     var lastEmit = DateTime.fromMillisecondsSinceEpoch(0);
@@ -410,9 +349,10 @@ class ChatGptWebSession {
 
     // Replace the streamed text with a polished final read (math de-duped,
     // tables laid out), then resolve.
-    Future<void> finalize(String streamedFallback) async {
+    Future<void> finalize(String streamedFallback, String reason) async {
       if (completer.isCompleted) return;
-      var polished = _cleanChrome(await _finalAnswer(id));
+      final rawFinal = await _finalAnswer(id);
+      var polished = _cleanChrome(rawFinal);
       if (polished.isEmpty) polished = streamedFallback;
       if (polished.isNotEmpty && polished != emitted) {
         emitted = polished;
@@ -429,7 +369,7 @@ class ChatGptWebSession {
       idle?.cancel();
       idle = Timer(generationTimeout, () {
         if (lastReal.isNotEmpty) {
-          finalize(lastReal);
+          finalize(lastReal, 'idle-timeout');
         } else {
           finish(null);
         }
@@ -438,7 +378,6 @@ class ChatGptWebSession {
 
     void process(Map<String, dynamic> probe) {
       if (completer.isCompleted) return;
-      pushes++;
       if (probe['ch'] == true || probe['challenge'] == true) {
         settle?.cancel();
         if (!completer.isCompleted) {
@@ -457,7 +396,6 @@ class ChatGptWebSession {
       if (matched && raw.isNotEmpty) {
         final real = _cleanChrome(raw);
         if (real.isNotEmpty && real != lastReal) {
-          firstTokenMs ??= DateTime.now().difference(started).inMilliseconds;
           lastReal = real;
           _lastEmitted = real;
           bumpIdle();
@@ -478,7 +416,7 @@ class ChatGptWebSession {
         if (!streaming && real.isNotEmpty) {
           settle = Timer(
             const Duration(milliseconds: 300),
-            () => finalize(real),
+            () => finalize(real, 'settle-stopped'),
           );
         }
       } else {
@@ -487,7 +425,7 @@ class ChatGptWebSession {
         if (!streaming) {
           settle = Timer(
             const Duration(milliseconds: 650),
-            () => acceptWithoutId ? finalize('') : finish(null),
+            () => acceptWithoutId ? finalize('', 'settle-nomatch') : finish(null),
           );
         }
       }
@@ -516,11 +454,6 @@ class ChatGptWebSession {
     await _startStreamObserver();
     try {
       final result = await completer.future;
-      debugPrint(
-        '[timetable] latency: firstToken=${firstTokenMs ?? -1}ms '
-        'total=${DateTime.now().difference(started).inMilliseconds}ms '
-        'pushes=$pushes result=${result == null ? "reask" : "ok"}',
-      );
       return result;
     } finally {
       idle?.cancel();
@@ -540,11 +473,10 @@ class ChatGptWebSession {
     String prompt, {
     required int baselineCount,
   }) async {
-    final sw = Stopwatch()..start();
     for (var attempt = 0; attempt < 4; attempt++) {
+      if (_disposed || _stopRequested) return false;
       await _dismissLoginUpsell();
       final typed = await _typePrompt(prompt);
-      debugPrint('[timetable] submit $attempt: typed=$typed');
       if (typed['ok'] != true) {
         await Future<void>.delayed(const Duration(milliseconds: 300));
         continue;
@@ -560,26 +492,20 @@ class ChatGptWebSession {
         if (p['sendEnabled'] == true) break;
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
-      final sent = await _send();
-      debugPrint('[timetable] submit $attempt: sent=$sent');
+      await _send();
 
       // Confirm it actually went out: in a continuing conversation the only
       // reliable signals are that THIS prompt rendered (promptSeen, keyed off
       // the per-question code) or that generation has begun (streaming). Short
       // window — if it didn't take, re-type and re-send rather than wait.
       for (var i = 0; i < 14; i++) {
+        if (_disposed || _stopRequested) return false;
         final probe = await _probe();
         if (probe['promptSeen'] == true || probe['streaming'] == true) {
-          debugPrint(
-            '[timetable] submit confirmed (attempt $attempt) in '
-            '${sw.elapsedMilliseconds}ms: promptSeen=${probe['promptSeen']} '
-            'streaming=${probe['streaming']}',
-          );
           return true;
         }
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
-      debugPrint('[timetable] submit $attempt not confirmed; retrying');
     }
     return false;
   }
@@ -619,8 +545,16 @@ class ChatGptWebSession {
 
   Future<void> dispose() async {
     if (_disposed) return;
+    // Flag both before touching the page: every retry loop in askText /
+    // _submitPrompt checks these and bails out on its next iteration instead
+    // of continuing to type/resend into the page we're about to blank.
     _disposed = true;
+    _stopRequested = true;
     _loaded = false;
+    final completer = _activeCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(_lastEmitted.isEmpty ? null : _lastEmitted);
+    }
     try {
       await _controller.loadRequest(Uri.parse('about:blank'));
     } catch (_) {
@@ -1126,62 +1060,6 @@ class ChatGptWebSession {
     );
   }
 
-  /// One-shot diagnostic: dump message-container selector counts and the last
-  /// text-bearing leaf elements, so the real assistant node can be identified.
-  Future<void> _dumpDom() async {
-    final dump = await _eval(r'''
-(function () {
-  try {
-    function cls(el) {
-      try {
-        const c = typeof el.className === 'string'
-          ? el.className
-          : (el.getAttribute && el.getAttribute('class')) || '';
-        return c.trim().split(/\s+/).slice(0, 3).join('.');
-      } catch (e) { return ''; }
-    }
-    const counts = {
-      role: document.querySelectorAll('[data-message-author-role]').length,
-      roleAssistant: document.querySelectorAll('[data-message-author-role="assistant"]').length,
-      turn: document.querySelectorAll('[data-testid^="conversation-turn"]').length,
-      markdown: document.querySelectorAll('.markdown').length,
-      prose: document.querySelectorAll('[class*="prose"]').length,
-      article: document.querySelectorAll('article').length,
-      main: document.querySelectorAll('main').length,
-    };
-    const scope = document.querySelector('main') ||
-      document.querySelector('[role="main"]') || document.body;
-    const leaves = [];
-    for (const el of Array.from(scope.querySelectorAll('*'))) {
-      const t = (el.innerText || '').trim();
-      if (t.length < 2 || t.length > 400) continue;
-      let childSame = false;
-      for (const c of Array.from(el.children)) {
-        if (((c.innerText || '').trim()) === t) { childSame = true; break; }
-      }
-      if (childSame) continue;
-      leaves.push(el.tagName + '|' + cls(el) +
-        '|tid=' + (el.getAttribute('data-testid') || '') +
-        '|role=' + (el.getAttribute('data-message-author-role') || '') +
-        '|' + t.replace(/\s+/g, ' ').slice(0, 50));
-    }
-    const mainText = (scope.innerText || '').replace(/\s+/g, ' ').trim();
-    return JSON.stringify({
-      counts: counts,
-      leaves: leaves.slice(-14),
-      mainLen: mainText.length,
-      mainText: mainText.slice(0, 1200),
-    });
-  } catch (error) {
-    return JSON.stringify({error: String(error)});
-  }
-})()
-''');
-    debugPrint('[timetable] DOM DUMP counts=${dump['counts']} '
-        'mainLen=${dump['mainLen']}');
-    debugPrint('[timetable] MAIN TEXT: ${dump['mainText']}');
-  }
-
   /// Waits until a visible composer exists, distinguishing login and challenge.
   Future<Map<String, dynamic>> _waitForComposer() async {
     final deadline = DateTime.now().add(composerTimeout);
@@ -1225,285 +1103,10 @@ class ChatGptWebSession {
     }
 
     final diagnostics = _describe(last);
-    debugPrint('[timetable] composer missing: $diagnostics');
     throw FreeGptException(
       FreeGptErrorKind.chatGptUnavailable,
       'The ChatGPT message box did not appear.',
       details: diagnostics,
-    );
-  }
-
-  /// Uploads the image two ways: first through the platform file chooser (the
-  /// only path ChatGPT accepts), then, if no chooser is requested, by writing
-  /// the bytes into the page's file input.
-  Future<void> _attachImage({
-    required String? imagePath,
-    required String base64Image,
-    required String mimeType,
-  }) async {
-    await _clearStaleAttachments();
-
-    var chooserUsed = false;
-    if (imagePath != null && imagePath.isNotEmpty) {
-      _uploadPath = imagePath;
-      _chooserOpened = false;
-
-      // Step 1: click a real file input (fires Android's file chooser, which we
-      // answer in _configureFileChooser), or open the "+" attach menu.
-      final opened = await _eval(r'''
-(function () {
-  try {
-    function visible(el) {
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0;
-    }
-    const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
-    const usable = inputs.filter((input) => {
-      const accept = (input.getAttribute('accept') || '').toLowerCase();
-      return accept === '' || accept.includes('image') || accept.includes('*/*');
-    });
-    const input = usable[0] || inputs[0];
-    if (input) {
-      input.click();
-      return JSON.stringify({via: 'input', count: inputs.length});
-    }
-    const attach = Array.from(document.querySelectorAll('button, [role="button"]')).find((el) => {
-      const label = (el.getAttribute('aria-label') || '') + ' ' + (el.innerText || '');
-      return /add (photos|files)|attach|upload|paperclip/i.test(label) && visible(el);
-    });
-    if (attach) {
-      attach.click();
-      return JSON.stringify({via: 'attach-button', count: inputs.length});
-    }
-    return JSON.stringify({via: 'none', count: inputs.length});
-  } catch (error) {
-    return JSON.stringify({via: 'error', error: String(error)});
-  }
-})()
-''');
-      debugPrint('[timetable] attach step 1: $opened');
-
-      // Step 2: if the "+" opened a menu, pick the image/upload item and then
-      // click whatever file input that reveals.
-      await Future<void>.delayed(const Duration(milliseconds: 900));
-      final menu = await _eval(r'''
-(function () {
-  try {
-    function visible(el) {
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0;
-    }
-    const item = Array.from(document.querySelectorAll(
-        'button, [role="menuitem"], [role="button"], [role="option"]'))
-      .find((el) => /add photos|add files|photos|photo library|upload( from)?/i
-        .test((el.innerText || el.getAttribute('aria-label') || '').trim()) && visible(el));
-    if (item) item.click();
-    const input = document.querySelector('input[type="file"]');
-    if (input) input.click();
-    return JSON.stringify({menuItem: item ? (item.innerText || '').trim() : null, hasInput: !!input});
-  } catch (error) {
-    return JSON.stringify({error: String(error)});
-  }
-})()
-''');
-      debugPrint('[timetable] attach step 2 (menu): $menu');
-
-      // Give the native chooser up to ~10s to come back to us.
-      for (var attempt = 0; attempt < 25 && !_chooserOpened; attempt++) {
-        await Future<void>.delayed(const Duration(milliseconds: 400));
-      }
-      chooserUsed = _chooserOpened;
-      debugPrint('[timetable] native file chooser used: $chooserUsed');
-    }
-
-    // Last resort only: synthetic byte injection. ChatGPT's React composer
-    // often ignores this, so the native chooser above is the real path.
-    if (!chooserUsed) {
-      await _injectImageBytes(base64Image, mimeType);
-    }
-
-    await _awaitAttachmentAccepted();
-  }
-
-  /// Removes drafts left behind by earlier failed uploads: ChatGPT restores
-  /// them from IndexedDB and keeps Send disabled until they are cleared.
-  Future<void> _clearStaleAttachments() async {
-    await _eval(r'''
-(function () {
-  try {
-    const removed = [];
-    for (const button of Array.from(document.querySelectorAll('button'))) {
-      const label = button.getAttribute('aria-label') || '';
-      if (/^(remove file|remove attachment)/i.test(label)) {
-        button.click();
-        removed.push(label);
-      }
-    }
-    try {
-      indexedDB.deleteDatabase('oai/apps/lightweight-web/composerImageDraft/v1');
-    } catch (error) {}
-    return JSON.stringify({removed: removed});
-  } catch (error) {
-    return JSON.stringify({removed: []});
-  }
-})()
-''');
-    await Future<void>.delayed(const Duration(milliseconds: 600));
-  }
-
-  /// Waits until ChatGPT has processed the attachment, failing fast when the
-  /// page reports that the upload could not be started.
-  Future<void> _awaitAttachmentAccepted() async {
-    final deadline = DateTime.now().add(const Duration(seconds: 40));
-    Map<String, dynamic> last = const {};
-    while (DateTime.now().isBefore(deadline)) {
-      last = await _probe();
-      if (last['uploadError'] == true) {
-        throw FreeGptException(
-          FreeGptErrorKind.imageUploadFailure,
-          'ChatGPT refused the upload of this image.',
-          details:
-              'The logged-out page reported that the image upload could not be '
-              'started. ${_describe(last)}',
-        );
-      }
-      if (last['attachments'] != null && _asInt(last['attachments']) > 0) return;
-      if (last['sendEnabled'] == true) return;
-      await Future<void>.delayed(_pollInterval);
-    }
-    throw FreeGptException(
-      FreeGptErrorKind.imageUploadFailure,
-      'ChatGPT did not accept the uploaded image.',
-      details:
-          'No attachment appeared after the file was offered. '
-          '${_describe(last)}',
-    );
-  }
-
-  Future<void> _injectImageBytes(String base64Image, String mimeType) async {
-    final found = await _eval(r'''
-(function () {
-  try {
-    function isVisible(element) {
-      const rect = element.getBoundingClientRect();
-      const style = window.getComputedStyle(element);
-      return rect.width > 4 && rect.height > 4 && style.visibility !== 'hidden';
-    }
-    const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
-    const usable = inputs.filter((input) => {
-      const accept = (input.getAttribute('accept') || '').toLowerCase();
-      return accept === '' || accept.includes('image') || accept.includes('*/*');
-    });
-    if (usable.length > 0) return JSON.stringify({hasInput: true, count: usable.length});
-    const candidates = Array.from(document.querySelectorAll('button, [role="button"]'));
-    const attach = candidates.find((element) => {
-      const label = (element.getAttribute('aria-label') || '') + ' ' + (element.innerText || '');
-      return /attach|add photos|add files|add files and more|upload/i.test(label) && isVisible(element);
-    });
-    if (attach) {
-      attach.click();
-      return JSON.stringify({hasInput: false, clicked: true});
-    }
-    return JSON.stringify({hasInput: false, clicked: false});
-  } catch (error) {
-    return JSON.stringify({hasInput: false, clicked: false, error: String(error)});
-  }
-})()
-''');
-
-    if (found['hasInput'] != true && found['clicked'] == true) {
-      await Future<void>.delayed(const Duration(milliseconds: 1200));
-    }
-
-    final attached = await _eval('''
-(function () {
-  try {
-    const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
-    const usable = inputs.filter((input) => {
-      const accept = (input.getAttribute('accept') || '').toLowerCase();
-      return accept === '' || accept.includes('image') || accept.includes('*/*');
-    });
-    const input = usable[0] || inputs[0];
-    if (!input) return JSON.stringify({ok: false, reason: 'no-file-input', count: inputs.length});
-    const info = {
-      tag: input.tagName,
-      type: input.type,
-      accept: input.getAttribute('accept'),
-      disabled: input.disabled,
-      multiple: input.multiple,
-      connected: input.isConnected
-    };
-    const binary = atob(${jsonEncode(base64Image)});
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index++) {
-      bytes[index] = binary.charCodeAt(index);
-    }
-    const file = new File([bytes], 'timetable.jpg', {type: ${jsonEncode(mimeType)}});
-    const transfer = new DataTransfer();
-    transfer.items.add(file);
-    const transferCount = transfer.files.length;
-    let assignError = null;
-    try {
-      input.files = transfer.files;
-    } catch (error) {
-      assignError = String(error);
-    }
-    input.dispatchEvent(new Event('input', {bubbles: true}));
-    input.dispatchEvent(new Event('change', {bubbles: true}));
-    return JSON.stringify({
-      ok: input.files.length > 0,
-      count: input.files.length,
-      transferCount: transferCount,
-      assignError: assignError,
-      info: info,
-      bytes: bytes.length
-    });
-  } catch (error) {
-    return JSON.stringify({ok: false, reason: String(error)});
-  }
-})()
-''');
-
-    debugPrint('[timetable] attach injected: ${found['hasInput']}/${found['clicked']} -> $attached');
-    if (attached['ok'] != true) {
-      throw FreeGptException(
-        FreeGptErrorKind.imageUploadFailure,
-        'The timetable image could not be attached in ChatGPT.',
-        details: attached['reason']?.toString(),
-      );
-    }
-  }
-
-  Future<void> _waitForSendEnabled() async {
-    final deadline = DateTime.now().add(const Duration(seconds: 30));
-    Map<String, dynamic> last = const {};
-    while (DateTime.now().isBefore(deadline)) {
-      last = await _probe();
-      if (last['uploadError'] == true) {
-        throw FreeGptException(
-          FreeGptErrorKind.imageUploadFailure,
-          'ChatGPT refused the upload of this image.',
-          details:
-              'The logged-out page reported that the image upload could not be '
-              'started. ${_describe(last)}',
-        );
-      }
-      if (last['challenge'] == true) {
-        throw const FreeGptException(
-          FreeGptErrorKind.accessRestricted,
-          'ChatGPT is asking for a human verification.',
-          details: 'The upload triggered a CAPTCHA / bot challenge.',
-        );
-      }
-      if (last['hasComposer'] == true && last['sendEnabled'] == true) return;
-      await Future<void>.delayed(_pollInterval);
-    }
-    throw FreeGptException(
-      FreeGptErrorKind.imageUploadFailure,
-      'ChatGPT did not accept the uploaded image.',
-      details:
-          'The send button never became available after the upload. '
-          '${_describe(last)}',
     );
   }
 
@@ -1610,133 +1213,9 @@ class ChatGptWebSession {
 ''');
   }
 
-  Future<String> _waitForAnswer({
-    required int baselineCount,
-    required String baselineAnswer,
-    bool requireBrace = true,
-  }) async {
-    final deadline = DateTime.now().add(generationTimeout);
-    var previous = '';
-    var stable = 0;
-    var tick = 0;
-    var dumped = false;
-    Map<String, dynamic> last = const {};
-
-    while (DateTime.now().isBefore(deadline)) {
-      // Kill the post-send "Log in or sign up" modal the moment it appears so
-      // it can't swallow the answer or block the composer.
-      final killed = await _dismissLoginUpsell();
-      final acted = killed['acted'];
-      if (acted is List && acted.isNotEmpty) {
-        debugPrint('[timetable] dismissed login modal: $acted');
-      }
-      final probe = await _probe();
-      last = probe;
-      if (tick++ % 6 == 0) {
-        debugPrint(
-          '[timetable] waiting for answer: '
-          'streaming=${probe['streaming']} assistants=${probe['assistantCount']} '
-          'sel=${probe['answerSel']} answerLen=${_asString(probe['answer']).length} '
-          'url=${probe['url']}',
-        );
-      }
-      if (probe['challenge'] == true) {
-        throw const FreeGptException(
-          FreeGptErrorKind.accessRestricted,
-          'ChatGPT served a human verification challenge.',
-          details: 'This app does not try to solve or bypass it.',
-        );
-      }
-
-      final answer = _asString(probe['answer']);
-      final count = _asInt(probe['assistantCount']);
-      final streaming = probe['streaming'] == true;
-      final isNew = count > baselineCount || answer != baselineAnswer;
-
-      // If generation finished but we still can't read the reply, dump the DOM
-      // once so the real assistant node can be identified.
-      if (!dumped &&
-          !streaming &&
-          answer.isEmpty &&
-          RegExp(r'/(c|uc|g)/').hasMatch(_asString(probe['url']))) {
-        dumped = true;
-        await _dumpDom();
-      }
-
-      if (isNew && answer.isNotEmpty) {
-        if (!streaming && answer == previous) {
-          stable++;
-          if (stable >= 2 && (!requireBrace || answer.contains('{'))) {
-            return answer;
-          }
-        } else {
-          stable = 0;
-        }
-        previous = answer;
-      }
-
-      await Future<void>.delayed(_pollInterval);
-    }
-
-    if (previous.isNotEmpty) {
-      throw FreeGptException(
-        FreeGptErrorKind.generationTimeout,
-        'ChatGPT was still writing when the timeout expired.',
-        details:
-            'Received ${previous.length} characters but no complete JSON. '
-            'Try again with a smaller image.',
-      );
-    }
-    throw FreeGptException(
-      FreeGptErrorKind.emptyResponse,
-      'ChatGPT did not produce an answer in time.',
-      details:
-          'No response within ${generationTimeout.inSeconds} seconds. '
-          '${_describe(last)}',
-    );
-  }
-
   Future<Map<String, dynamic>> _probe() async {
     final result = await _eval(_probeScript);
-    if (result.isEmpty) {
-      debugPrint('[timetable] probe returned no data');
-    }
     return result;
-  }
-
-  Future<void> _logPageState(String stage) async {
-    try {
-      await Future<void>.delayed(const Duration(seconds: 4));
-      final probe = await _probe();
-      debugPrint('[timetable] $stage: ${_describe(probe)}');
-      await _eval(r'''
-(function () {
-  try {
-    window.__ttDiag = null;
-    fetch('/backend-anon/files', {
-      method: 'POST',
-      headers: {'content-type': 'application/json'},
-      body: '{}'
-    }).then(async (response) => {
-      let body = '';
-      try { body = (await response.text()).slice(0, 140); } catch (error) {}
-      window.__ttDiag = {
-        status: response.status,
-        contentType: response.headers.get('content-type'),
-        body: body,
-        cookies: document.cookie.split(';').map((c) => c.trim().split('=')[0])
-      };
-    }).catch((error) => { window.__ttDiag = {error: String(error)}; });
-    return JSON.stringify({started: true});
-  } catch (error) {
-    return JSON.stringify({started: false, error: String(error)});
-  }
-})()
-''');
-      await Future<void>.delayed(const Duration(seconds: 3));
-      final diag = await _controller.runJavaScriptReturningResult('JSON.stringify(window.__ttDiag || {})');
-      debugPrint('[timetable] anon upload probe: $diag');
-    } catch (_) {}
   }
 
   String _describe(Map<String, dynamic> probe) {
@@ -1755,7 +1234,6 @@ class ChatGptWebSession {
       final raw = await _controller.runJavaScriptReturningResult(source);
       return _decodeMap(raw);
     } catch (error) {
-      debugPrint('[timetable] js error: $error');
       return <String, dynamic>{};
     }
   }

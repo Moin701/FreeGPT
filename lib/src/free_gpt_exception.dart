@@ -8,10 +8,11 @@ enum FreeGptErrorKind {
   generationTimeout,
   emptyResponse,
   requestInProgress,
-  // Reserved for the optional image-upload path.
-  imageReadFailure,
-  imageTooLarge,
-  imageUploadFailure,
+  // File-attachment path.
+  fileReadFailure,
+  fileTooLarge,
+  textTooLong,
+  uploadFailure,
   invalidJson,
   unknown,
 }

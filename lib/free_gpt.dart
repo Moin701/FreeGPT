@@ -5,6 +5,8 @@
 /// `refresh`.
 library;
 
+export 'src/conversation_store.dart'
+    show ConversationStore, SessionMeta, StoredMessage, Conversation;
 export 'src/free_gpt.dart' show FreeGpt;
 export 'src/free_gpt_exception.dart' show FreeGptException, FreeGptErrorKind;
 export 'src/usage_ping.dart' show UsagePing;
