@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:flutter/material.dart' show Color;
+import 'dart:ui' show Color;
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'free_gpt_exception.dart';

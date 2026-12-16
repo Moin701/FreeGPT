@@ -1,3 +1,8 @@
+## 0.2.2
+
+- Bumped `image`, `flutter_image_compress`, `sqflite` constraints to pick up latest compatible patch/minor releases.
+- Switched `Color` import from `package:flutter/material.dart` to `dart:ui` to drop a deprecation lint. No behavior change.
+
 ## 0.2.1
 
 - Metadata-only: repository default branch now points at the published package for pub.dev verification. No code changes.
