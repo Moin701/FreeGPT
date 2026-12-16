@@ -2,7 +2,7 @@ name: free_gpt
 description: >-
   Ask ChatGPT from Flutter with no API key. Drives the logged-out chatgpt.com
   web app in a hidden WebView and streams clean Markdown answers.
-version: 0.2.0
+version: 0.2.1
 repository: https://github.com/Moin701/FreeGPT
 issue_tracker: https://github.com/Moin701/FreeGPT/issues
 

@@ -1,3 +1,7 @@
+## 0.2.1
+
+- Metadata-only: repository default branch now points at the published package for pub.dev verification. No code changes.
+
 ## 0.2.0
 
 File attachments, system prompts, multi-file support, and on-device history.
