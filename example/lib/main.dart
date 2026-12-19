@@ -91,11 +91,13 @@ class _ChatPageState extends State<ChatPage> {
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel')),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
           FilledButton(
-              onPressed: () => Navigator.pop(ctx, ctrl.text),
-              child: const Text('Save')),
+            onPressed: () => Navigator.pop(ctx, ctrl.text),
+            child: const Text('Save'),
+          ),
         ],
       ),
     );
@@ -122,8 +124,8 @@ class _ChatPageState extends State<ChatPage> {
     final tag = _attachments.isEmpty
         ? ''
         : _attachments.length == 1
-            ? '📎 ${_attachments.single.name}'
-            : '📎 ${_attachments.length} files';
+        ? '📎 ${_attachments.single.name}'
+        : '📎 ${_attachments.length} files';
     final shown = [q, tag].where((s) => s.isNotEmpty).join('\n');
     _input.clear();
     setState(() {
@@ -205,19 +207,26 @@ class _ChatPageState extends State<ChatPage> {
                         if (snap.connectionState == ConnectionState.done &&
                             sessions.isEmpty) {
                           return const Center(
-                              child: Text('No past conversations'));
+                            child: Text('No past conversations'),
+                          );
                         }
                         return ListView.builder(
                           itemCount: sessions.length,
                           itemBuilder: (_, i) {
                             final s = sessions[i];
                             return ListTile(
-                              title: Text(s.title,
-                                  maxLines: 1, overflow: TextOverflow.ellipsis),
+                              title: Text(
+                                s.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                               subtitle: Text('${s.messageCount} messages'),
                               onTap: () => _openConversation(s.id),
                               trailing: IconButton(
-                                icon: const Icon(Icons.delete_outline, size: 20),
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  size: 20,
+                                ),
                                 tooltip: 'Delete',
                                 onPressed: () async {
                                   await _store!.deleteSession(s.id);
@@ -254,7 +263,8 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _snack(String m) => ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(m), duration: const Duration(seconds: 2)));
+    SnackBar(content: Text(m), duration: const Duration(seconds: 2)),
+  );
 
   Widget _attachmentBar() {
     return Padding(
@@ -268,8 +278,11 @@ class _ChatPageState extends State<ChatPage> {
               avatar: const Icon(Icons.attach_file, size: 16),
               label: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 160),
-                child: Text(_attachments[i].name,
-                    maxLines: 1, overflow: TextOverflow.ellipsis),
+                child: Text(
+                  _attachments[i].name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
               onDeleted: () => _removeAttachment(i),
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -301,9 +314,11 @@ class _ChatPageState extends State<ChatPage> {
         title: Text('free_gpt chat · $_state'),
         actions: [
           IconButton(
-            icon: Icon(_systemPrompt.isEmpty
-                ? Icons.psychology_outlined
-                : Icons.psychology),
+            icon: Icon(
+              _systemPrompt.isEmpty
+                  ? Icons.psychology_outlined
+                  : Icons.psychology,
+            ),
             tooltip: 'System prompt',
             onPressed: _editSystemPrompt,
           ),
@@ -326,7 +341,8 @@ class _ChatPageState extends State<ChatPage> {
               Expanded(
                 child: NotificationListener<ScrollNotification>(
                   onNotification: (n) {
-                    if (n is ScrollUpdateNotification && n.dragDetails != null) {
+                    if (n is ScrollUpdateNotification &&
+                        n.dragDetails != null) {
                       final p = _scroll.position;
                       _stick = p.maxScrollExtent - p.pixels < 80;
                     }
@@ -343,34 +359,36 @@ class _ChatPageState extends State<ChatPage> {
               if (_attachments.isNotEmpty) _attachmentBar(),
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 0, 8, 8),
-                child: Row(children: [
-                  IconButton(
-                    icon: const Icon(Icons.attach_file),
-                    tooltip: 'Attach a file',
-                    onPressed: canAttach ? _pickFile : null,
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: _input,
-                      onSubmitted: (_) => _send(),
-                      decoration: const InputDecoration(
-                        hintText: 'Ask something…',
-                        border: OutlineInputBorder(),
+                child: Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.attach_file),
+                      tooltip: 'Attach a file',
+                      onPressed: canAttach ? _pickFile : null,
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: _input,
+                        onSubmitted: (_) => _send(),
+                        decoration: const InputDecoration(
+                          hintText: 'Ask something…',
+                          border: OutlineInputBorder(),
+                        ),
                       ),
                     ),
-                  ),
-                  if (_busy)
-                    IconButton(
-                      icon: const Icon(Icons.stop_circle, color: Colors.red),
-                      tooltip: 'Stop generation',
-                      onPressed: _stop,
-                    )
-                  else
-                    IconButton(
-                      icon: const Icon(Icons.send),
-                      onPressed: _send,
-                    ),
-                ]),
+                    if (_busy)
+                      IconButton(
+                        icon: const Icon(Icons.stop_circle, color: Colors.red),
+                        tooltip: 'Stop generation',
+                        onPressed: _stop,
+                      )
+                    else
+                      IconButton(
+                        icon: const Icon(Icons.send),
+                        onPressed: _send,
+                      ),
+                  ],
+                ),
               ),
             ],
           ),
@@ -395,8 +413,11 @@ class ConversationViewPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(convo.meta.title,
-            maxLines: 1, overflow: TextOverflow.ellipsis),
+        title: Text(
+          convo.meta.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           IconButton(
             icon: const Icon(Icons.code),
@@ -408,13 +429,17 @@ class ConversationViewPage extends StatelessWidget {
                 content: SingleChildScrollView(
                   child: SelectableText(
                     const JsonEncoder.withIndent('  ').convert(convo.toJson()),
-                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                    ),
                   ),
                 ),
                 actions: [
                   TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('Close')),
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Close'),
+                  ),
                 ],
               ),
             ),
@@ -429,8 +454,10 @@ class ConversationViewPage extends StatelessWidget {
           const Padding(
             padding: EdgeInsets.all(16),
             child: Center(
-              child: Text('Saved conversation (read-only).',
-                  style: TextStyle(color: Colors.grey)),
+              child: Text(
+                'Saved conversation (read-only).',
+                style: TextStyle(color: Colors.grey),
+              ),
             ),
           ),
         ],
@@ -449,8 +476,9 @@ class _Bubble extends StatelessWidget {
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 4),
         padding: const EdgeInsets.all(12),
-        constraints:
-            BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.75,
+        ),
         decoration: BoxDecoration(
           color: m.mine ? Colors.blue.shade100 : Colors.grey.shade200,
           borderRadius: BorderRadius.circular(12),

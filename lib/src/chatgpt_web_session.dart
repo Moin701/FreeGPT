@@ -38,7 +38,8 @@ class ChatGptWebSession {
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageFinished: (url) {
-            if (url.contains('chatgpt.com') && !(_pageLoad?.isCompleted ?? true)) {
+            if (url.contains('chatgpt.com') &&
+                !(_pageLoad?.isCompleted ?? true)) {
               _pageLoad?.complete();
             }
           },
@@ -272,7 +273,10 @@ class ChatGptWebSession {
             'again.]';
         await _setPromptContext(tagged, id);
 
-        final submitted = await _submitPrompt(tagged, baselineCount: baselineCount);
+        final submitted = await _submitPrompt(
+          tagged,
+          baselineCount: baselineCount,
+        );
         if (!submitted) {
           if (_disposed || _stopRequested) return _lastEmitted;
           // Don't silently retry the whole ask 2 more times on this: a submit
@@ -284,7 +288,8 @@ class ChatGptWebSession {
           throw const FreeGptException(
             FreeGptErrorKind.chatGptUnavailable,
             'The message could not be confirmed as sent to ChatGPT.',
-            details: 'The page stopped responding to typing/sending — this '
+            details:
+                'The page stopped responding to typing/sending — this '
                 'can happen if the app was backgrounded mid-request.',
           );
         }
@@ -381,11 +386,13 @@ class ChatGptWebSession {
       if (probe['ch'] == true || probe['challenge'] == true) {
         settle?.cancel();
         if (!completer.isCompleted) {
-          completer.completeError(const FreeGptException(
-            FreeGptErrorKind.accessRestricted,
-            'ChatGPT served a human verification challenge.',
-            details: 'This app does not try to solve or bypass it.',
-          ));
+          completer.completeError(
+            const FreeGptException(
+              FreeGptErrorKind.accessRestricted,
+              'ChatGPT served a human verification challenge.',
+              details: 'This app does not try to solve or bypass it.',
+            ),
+          );
         }
         return;
       }
@@ -425,7 +432,8 @@ class ChatGptWebSession {
         if (!streaming) {
           settle = Timer(
             const Duration(milliseconds: 650),
-            () => acceptWithoutId ? finalize('', 'settle-nomatch') : finish(null),
+            () =>
+                acceptWithoutId ? finalize('', 'settle-nomatch') : finish(null),
           );
         }
       }
@@ -998,8 +1006,10 @@ class ChatGptWebSession {
     RegExp(r'^sign\s?up\b', caseSensitive: false),
     RegExp(r'^create a (new )?account\b', caseSensitive: false),
     RegExp(r'^stay logged out\b', caseSensitive: false),
-    RegExp(r'^continue with (google|apple|phone|email|microsoft)\b',
-        caseSensitive: false),
+    RegExp(
+      r'^continue with (google|apple|phone|email|microsoft)\b',
+      caseSensitive: false,
+    ),
     RegExp(r"^you.?ll get (smarter|better)\b", caseSensitive: false),
     RegExp(r'^get (smarter|started|plus|citations)\b', caseSensitive: false),
     RegExp(r'^upgrade\b', caseSensitive: false),

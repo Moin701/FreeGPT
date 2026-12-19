@@ -18,7 +18,8 @@ class UsagePing {
   UsagePing._();
 
   /// The deployed worker's `/ping` endpoint. Set after `wrangler deploy`.
-  static const String _endpoint = 'https://freegpt-usage.freegptt.workers.dev/ping';
+  static const String _endpoint =
+      'https://freegpt-usage.freegptt.workers.dev/ping';
 
   /// Set to `false` to disable the anonymous usage ping entirely.
   static bool enabled = true;
@@ -38,7 +39,9 @@ class UsagePing {
       final request = await _client.postUrl(Uri.parse(_endpoint));
       request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
       request.write('{}');
-      final response = await request.close().timeout(const Duration(seconds: 5));
+      final response = await request.close().timeout(
+        const Duration(seconds: 5),
+      );
       await response.drain<void>();
     } catch (_) {
       // Fire-and-forget: usage counting must never affect the package.

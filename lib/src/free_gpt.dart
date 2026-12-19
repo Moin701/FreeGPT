@@ -257,16 +257,22 @@ class FreeGpt {
     // Combine the embedded images into up to 3 grid sheets (off the UI thread
     // via compute), then upload the sheets in parallel. ChatGPT's logged-out
     // app stalls rendering many separate images, so a few grids keep it reliable.
-    final raw = content.images.take(maxOfficeImages).map((i) => i.bytes).toList();
-    final sheets =
-        raw.isEmpty ? const <Uint8List>[] : await compute(buildMontageSheets, raw);
+    final raw = content.images
+        .take(maxOfficeImages)
+        .map((i) => i.bytes)
+        .toList();
+    final sheets = raw.isEmpty
+        ? const <Uint8List>[]
+        : await compute(buildMontageSheets, raw);
     final urls = await Future.wait(
-      sheets.map((s) => S3Uploader.upload(
-            bytes: s,
-            ext: 'jpg',
-            contentType: 'image/jpeg',
-            endpoint: uploadEndpoint,
-          )),
+      sheets.map(
+        (s) => S3Uploader.upload(
+          bytes: s,
+          ext: 'jpg',
+          contentType: 'image/jpeg',
+          endpoint: uploadEndpoint,
+        ),
+      ),
     );
 
     var text = content.text;
@@ -277,7 +283,7 @@ class FreeGpt {
       final note = urls.length == 1
           ? 'The attached image is a grid sheet of up to 9 numbered images.'
           : 'The ${urls.length} attached images are grid sheets, each holding '
-              'up to 9 numbered images.';
+                'up to 9 numbered images.';
       text = [text, note].where((s) => s.trim().isNotEmpty).join('\n\n');
     }
 
@@ -333,30 +339,38 @@ class FreeGpt {
   }
 
   static bool _isImageExt(String ext) => const {
-    'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'gif', 'bmp',
+    'jpg',
+    'jpeg',
+    'png',
+    'webp',
+    'heic',
+    'heif',
+    'gif',
+    'bmp',
   }.contains(ext);
 
-  static bool _isOfficeExt(String ext) => const {
-    'docx', 'xlsx', 'pptx',
-  }.contains(ext);
+  static bool _isOfficeExt(String ext) =>
+      const {'docx', 'xlsx', 'pptx'}.contains(ext);
 
-  static String _mimeFor(String ext) => const {
-    'pdf': 'application/pdf',
-    'png': 'image/png',
-    'jpg': 'image/jpeg',
-    'jpeg': 'image/jpeg',
-    'webp': 'image/webp',
-    'gif': 'image/gif',
-    'doc': 'application/msword',
-    'docx':
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'xls': 'application/vnd.ms-excel',
-    'xlsx':
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    'ppt': 'application/vnd.ms-powerpoint',
-    'pptx':
-        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  }[ext] ?? 'application/octet-stream';
+  static String _mimeFor(String ext) =>
+      const {
+        'pdf': 'application/pdf',
+        'png': 'image/png',
+        'jpg': 'image/jpeg',
+        'jpeg': 'image/jpeg',
+        'webp': 'image/webp',
+        'gif': 'image/gif',
+        'doc': 'application/msword',
+        'docx':
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'xls': 'application/vnd.ms-excel',
+        'xlsx':
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'ppt': 'application/vnd.ms-powerpoint',
+        'pptx':
+            'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      }[ext] ??
+      'application/octet-stream';
 
   /// Downscales + re-encodes image [bytes] to cut upload size. Returns null if
   /// compression is unavailable (caller falls back to the original bytes).

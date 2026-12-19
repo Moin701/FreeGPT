@@ -21,7 +21,9 @@ List<Uint8List> buildMontageSheets(List<Uint8List> images) {
   if (images.isEmpty) return sheets;
   var i = 0;
   for (var s = 0; s < _maxSheets && i < images.length; s++) {
-    final end = (i + _perSheet) <= images.length ? i + _perSheet : images.length;
+    final end = (i + _perSheet) <= images.length
+        ? i + _perSheet
+        : images.length;
     sheets.add(_sheet(images.sublist(i, end), i));
     i = end;
   }

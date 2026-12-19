@@ -19,12 +19,7 @@ enum FreeGptErrorKind {
 
 /// Error type surfaced by [FreeGpt].
 class FreeGptException implements Exception {
-  const FreeGptException(
-    this.kind,
-    this.message, {
-    this.details,
-    this.cause,
-  });
+  const FreeGptException(this.kind, this.message, {this.details, this.cause});
 
   final FreeGptErrorKind kind;
   final String message;

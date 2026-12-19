@@ -276,7 +276,9 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 Expanded(
                   child: FilledButton.icon(
-                    onPressed: (_isReady && !_isProcessing) ? _sendPrompt : null,
+                    onPressed: (_isReady && !_isProcessing)
+                        ? _sendPrompt
+                        : null,
                     style: FilledButton.styleFrom(
                       minimumSize: const Size.fromHeight(48),
                     ),
@@ -287,7 +289,9 @@ class _HomeScreenState extends State<HomeScreen> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.send_outlined),
-                    label: Text(_isProcessing ? 'Sending…' : 'Send prompt to ChatGPT'),
+                    label: Text(
+                      _isProcessing ? 'Sending…' : 'Send prompt to ChatGPT',
+                    ),
                   ),
                 ),
                 if (_isProcessing) ...[
@@ -425,7 +429,10 @@ class _ErrorCard extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(Icons.error_outline, color: theme.colorScheme.onErrorContainer),
+            Icon(
+              Icons.error_outline,
+              color: theme.colorScheme.onErrorContainer,
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(

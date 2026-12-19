@@ -1,3 +1,7 @@
+## 0.2.3
+
+- Ran `dart format` across the package. Whitespace-only. No API or behavior change.
+
 ## 0.2.2
 
 - Bumped `image`, `flutter_image_compress`, `sqflite` constraints to pick up latest compatible patch/minor releases.

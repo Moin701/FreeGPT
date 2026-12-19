@@ -34,8 +34,7 @@ class S3Uploader {
         '&ct=${Uri.encodeQueryComponent(contentType)}',
       );
       final preReq = await _client.getUrl(presignUri);
-      final preResp =
-          await preReq.close().timeout(const Duration(seconds: 15));
+      final preResp = await preReq.close().timeout(const Duration(seconds: 15));
       final preBody = await preResp.transform(utf8.decoder).join();
       if (preResp.statusCode != 200) {
         throw FreeGptException(
@@ -53,8 +52,7 @@ class S3Uploader {
       putReq.headers.set(HttpHeaders.contentTypeHeader, contentType);
       putReq.headers.contentLength = bytes.length;
       putReq.add(bytes);
-      final putResp =
-          await putReq.close().timeout(const Duration(seconds: 60));
+      final putResp = await putReq.close().timeout(const Duration(seconds: 60));
       await putResp.drain<void>();
       if (putResp.statusCode < 200 || putResp.statusCode >= 300) {
         throw FreeGptException(

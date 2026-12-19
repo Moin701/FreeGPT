@@ -13,23 +13,29 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   Future<void> host(WidgetTester tester, FreeGpt gpt) async {
-    await tester.pumpWidget(MaterialApp(
-      home: Stack(children: [
-        const SizedBox.shrink(),
-        Positioned(
-          left: -2000,
-          width: 1280,
-          height: 900,
-          child: WebViewWidget(controller: gpt.controller),
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Stack(
+          children: [
+            const SizedBox.shrink(),
+            Positioned(
+              left: -2000,
+              width: 1280,
+              height: 900,
+              child: WebViewWidget(controller: gpt.controller),
+            ),
+          ],
         ),
-      ]),
-    ));
+      ),
+    );
     await tester.pump();
   }
 
   Future<void> run(WidgetTester tester, String marker) async {
     final gpt = FreeGpt(
-      session: ChatGptWebSession(generationTimeout: const Duration(seconds: 90)),
+      session: ChatGptWebSession(
+        generationTimeout: const Duration(seconds: 90),
+      ),
     );
     await host(tester, gpt);
     await gpt.getStarted();
@@ -47,7 +53,8 @@ void main() {
     String outcome;
     try {
       final result = await future.timeout(const Duration(seconds: 150));
-      outcome = 'resolved: ${result.length} chars in ${sw.elapsedMilliseconds}ms';
+      outcome =
+          'resolved: ${result.length} chars in ${sw.elapsedMilliseconds}ms';
     } catch (e) {
       outcome = 'threw: $e after ${sw.elapsedMilliseconds}ms';
     }
@@ -56,12 +63,19 @@ void main() {
     gpt.dispose();
   }
 
-  testWidgets('short background (~15s) mid-generation', (tester) async {
-    await run(tester, 'STRESS_BACKGROUND_NOW_SHORT');
-  }, timeout: const Timeout(Duration(minutes: 4)));
+  testWidgets(
+    'short background (~15s) mid-generation',
+    (tester) async {
+      await run(tester, 'STRESS_BACKGROUND_NOW_SHORT');
+    },
+    timeout: const Timeout(Duration(minutes: 4)),
+  );
 
-  testWidgets('long background (~90s + trim-memory) mid-generation',
-      (tester) async {
-    await run(tester, 'STRESS_BACKGROUND_NOW_LONG');
-  }, timeout: const Timeout(Duration(minutes: 5)));
+  testWidgets(
+    'long background (~90s + trim-memory) mid-generation',
+    (tester) async {
+      await run(tester, 'STRESS_BACKGROUND_NOW_LONG');
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
 }
